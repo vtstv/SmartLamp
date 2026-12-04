@@ -220,5 +220,107 @@ namespace SmartLamp.Tests
             Assert.NotEqual(DateTime.MinValue, session.LastPongTime);
             listener.Stop();
         }
+
+        [Fact]
+        public async Task TuyaSession_RemoteDisconnect_ClearsIsConnectedAndPreventsZombieState()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var clientAccepted = new TaskCompletionSource();
+            var closeSignal = new TaskCompletionSource();
+
+            var serverTask = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                clientAccepted.TrySetResult();
+                await closeSignal.Task.WaitAsync(cts.Token);
+                client.Close();
+            });
+
+            using var session = new TuyaSession("127.0.0.1", port, TestLocalKey, TuyaProtocolVersion.V33);
+            await session.EnsureConnectedAsync(cts.Token);
+            await clientAccepted.Task;
+            Assert.True(session.IsConnected);
+
+            closeSignal.TrySetResult();
+            await serverTask;
+
+            for (int i = 0; i < 50 && session.IsConnected; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.False(session.IsConnected);
+            listener.Stop();
+        }
+
+        [Fact]
+        public async Task TuyaDevice_v35_DeltaPushBeforeDpQueryNewResponse_DoesNotHijackQuery()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            string deltaPushJson = "{\"protocol\":4,\"t\":1700000000,\"data\":{\"dps\":{\"22\":750}}}";
+            string fullStatusJson = "{\"dps\":{\"20\":true,\"21\":\"white\",\"22\":750,\"23\":500}}";
+
+            var serverTask = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                var stream = client.GetStream();
+
+                // v3.5 Handshake
+                var (cmd1, _, localNonce) = await TuyaPacket.Read6699Async(stream, TestLocalKey, cts.Token);
+                Assert.Equal(TuyaCommandType.SessKeyNegStart, cmd1);
+
+                byte[] remoteNonce = RandomNumberGenerator.GetBytes(16);
+                byte[] localNonceHmac = TuyaCrypto.ComputeHmacSha256(TestLocalKey, localNonce);
+                byte[] step2Payload = new byte[4 + 16 + 32];
+                Buffer.BlockCopy(remoteNonce, 0, step2Payload, 4, 16);
+                Buffer.BlockCopy(localNonceHmac, 0, step2Payload, 20, 32);
+                await stream.WriteAsync(TuyaPacket.Pack6699(TuyaCommandType.SessKeyNegResp, 1, step2Payload, TestLocalKey), cts.Token);
+                await stream.FlushAsync(cts.Token);
+
+                var (cmd3, _, _) = await TuyaPacket.Read6699Async(stream, TestLocalKey, cts.Token);
+                Assert.Equal(TuyaCommandType.SessKeyNegFinish, cmd3);
+
+                byte[] xorNonce = new byte[16];
+                for (int i = 0; i < 16; i++) xorNonce[i] = (byte)(localNonce[i] ^ remoteNonce[i]);
+                byte[] sessionKey = new byte[16];
+                TuyaCrypto.AesGcmEncrypt(TestLocalKey, localNonce[..12], xorNonce, sessionKey, new byte[16]);
+
+                // Read DpQueryNew
+                var (qCmd, qSeq, _) = await TuyaPacket.Read6699Async(stream, sessionKey, cts.Token);
+                Assert.Equal(TuyaCommandType.DpQueryNew, qCmd);
+
+                // First send an unsolicited 0x08 delta push
+                await stream.WriteAsync(TuyaPacket.Pack6699(TuyaCommandType.Status, 0, Encoding.UTF8.GetBytes(deltaPushJson), sessionKey), cts.Token);
+                await stream.FlushAsync(cts.Token);
+                await Task.Delay(20, cts.Token);
+
+                // Then send the actual DpQueryNew response
+                byte[] qResp = new byte[4 + Encoding.UTF8.GetByteCount(fullStatusJson)];
+                Encoding.UTF8.GetBytes(fullStatusJson, qResp.AsSpan(4));
+                await stream.WriteAsync(TuyaPacket.Pack6699(TuyaCommandType.DpQueryNew, qSeq, qResp, sessionKey), cts.Token);
+                await stream.FlushAsync(cts.Token);
+            });
+
+            using var device = new TuyaDevice("127.0.0.1", "test_lamp", "0123456789abcdef", TuyaProtocolVersion.V35, port);
+            var pushedTcs = new TaskCompletionSource<string>();
+            device.OnStatusPushed += json => pushedTcs.TrySetResult(json);
+
+            string queried = await device.GetStatusJsonAsync(cts.Token);
+            string pushed = await pushedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            Assert.Equal(fullStatusJson, queried);
+            Assert.Equal(deltaPushJson, pushed);
+
+            await serverTask;
+            listener.Stop();
+        }
     }
 }

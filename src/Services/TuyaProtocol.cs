@@ -14,7 +14,9 @@ namespace SmartLampApp.Services
     {
         public bool IsOnline { get; set; } = false;
         public bool IsPowerOn { get; set; } = false;
+        public bool HasPowerState { get; set; } = false;
         public string Mode { get; set; } = "white";
+        public bool HasMode { get; set; } = false;
         public int Brightness { get; set; } = 0;
         public int ColorTempK { get; set; } = 0;
         public string ColorHex { get; set; } = "";
@@ -111,6 +113,16 @@ namespace SmartLampApp.Services
         }
 
         public bool IsConfigured => _activeDevice != null && !string.IsNullOrWhiteSpace(_activeDevice.LocalKey) && !string.IsNullOrWhiteSpace(_activeDevice.Ip);
+
+        public bool IsLocalSessionConnected
+        {
+            get
+            {
+                if (_activeDevice == null || string.IsNullOrWhiteSpace(_activeDevice.DevId)) return false;
+                string key = $"{_activeDevice.DevId}_{_activeDevice.Ip}_{_activeDevice.LocalKey}_{_activeDevice.Version}";
+                return _localClients.TryGetValue(key, out var device) && device.IsConnected;
+            }
+        }
 
         private async Task<bool> DispatchCommandAsync(Func<Task<bool>> localAction, Func<Task<bool>> cloudAction)
         {

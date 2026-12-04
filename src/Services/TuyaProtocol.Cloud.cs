@@ -395,11 +395,13 @@ namespace SmartLampApp.Services
                                     if (code == "switch_led" || code == "switch_1" || code == "20" || code == "1")
                                     {
                                         status.IsPowerOn = val.ValueKind == JsonValueKind.True || (val.ValueKind == JsonValueKind.Number && val.GetInt32() == 1);
+                                        status.HasPowerState = true;
                                         dev.last_power_on = status.IsPowerOn;
                                     }
                                     else if (code == "work_mode" || code == "21")
                                     {
                                         status.Mode = val.GetString() ?? "white";
+                                        status.HasMode = true;
                                     }
                                     else if (code == "bright_value_v2" || code == "22")
                                     {

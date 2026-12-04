@@ -155,5 +155,17 @@ namespace SmartLamp.Tests
             Assert.False(TuyaProtocol.ParseDeviceDetailsOnline(""));
             Assert.False(TuyaProtocol.ParseDeviceDetailsOnline(null!));
         }
+
+        [Fact]
+        public void ParseStatusJson_DeltaBrightnessOnly_DoesNotClearPowerOrModeFlags()
+        {
+            string deltaJson = "{\"protocol\":4,\"t\":1700000000,\"data\":{\"dps\":{\"22\":750}}}";
+            var status = TuyaProtocol.ParseStatusJson(deltaJson);
+
+            Assert.True(status.IsOnline);
+            Assert.False(status.HasPowerState);
+            Assert.False(status.HasMode);
+            Assert.Equal(75, status.Brightness);
+        }
     }
 }

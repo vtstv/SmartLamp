@@ -161,7 +161,7 @@ namespace TuyaNet.Native
                     return respCmd == TuyaCommandType.ControlNew || respCmd == TuyaCommandType.Status;
                 }
 
-                if (plaintext.Length >= 4)
+                if (respCmd != TuyaCommandType.Status && plaintext[0] != (byte)'{' && plaintext.Length >= 4)
                 {
                     uint returnCode = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(plaintext.AsSpan(0, 4));
                     if (returnCode == 0)

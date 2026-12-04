@@ -24,132 +24,6 @@ namespace SmartLampApp
         private DispatcherTimer? _brightDebounceTimer;
         private DispatcherTimer? _tempDebounceTimer;
 
-        private void UpdateStatusPill(string text, string hexColor)
-        {
-            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hexColor));
-            PillStatus.Background = brush;
-            TxtStatus.Text = text;
-            if (PillCompactStatus != null) PillCompactStatus.Background = brush;
-            if (TxtCompactStatus != null) TxtCompactStatus.Text = text;
-        }
-
-        private async Task RefreshStatusAsync(bool showConnecting = false)
-        {
-            if (_isRefreshingStatus) return;
-            _isRefreshingStatus = true;
-            try
-            {
-                if (_config.is_group_control_active)
-                {
-                    var grp = _protocol.GetActiveGroup();
-                    if (grp != null)
-                    {
-                        UpdateStatusPill("👥 GROUP ACTIVE", "#10B981");
-                        if (TxtCompactDevice != null) TxtCompactDevice.Text = $"{grp.Icon} {grp.Name}";
-                        _isPowerOn = grp.MasterPowerOn;
-                        UpdatePowerButtonUi();
-                        return;
-                    }
-                }
-
-                if (!_protocol.IsConfigured)
-                {
-                    UpdateStatusPill("⚠️ KEY REQUIRED", "#FF9100");
-                    _isPowerOn = false;
-                    UpdatePowerButtonUi();
-                    return;
-                }
-
-                if (showConnecting)
-                {
-                    UpdateStatusPill("⏳ CONNECTING...", "#0284C7");
-                }
-
-                var status = await Task.Run(() => _protocol.GetStatusAsync());
-
-                if (!status.IsOnline)
-                {
-                    UpdateStatusPill("❌ OFFLINE", "#FF1744");
-                    _isPowerOn = false;
-                    UpdatePowerButtonUi();
-                    return;
-                }
-
-                UpdateStatusPill("🟢 ONLINE", "#10B981");
-
-                var currentActive = _protocol.GetActiveDevice();
-                if (TxtCompactDevice != null && currentActive != null)
-                {
-                    TxtCompactDevice.Text = currentActive.Name;
-                }
-
-                ApplyStatusToUi(status);
-            }
-            finally
-            {
-                _isRefreshingStatus = false;
-            }
-        }
-
-        private void OnIncomingPushStatus(LampStatus status)
-        {
-            Dispatcher.InvokeAsync(() =>
-            {
-                if (status == null || !status.IsOnline) return;
-                UpdateStatusPill("🟢 ONLINE", "#10B981");
-                ApplyStatusToUi(status);
-            });
-        }
-
-        private void ApplyStatusToUi(LampStatus status)
-        {
-            bool isUserActive = (DateTime.UtcNow - _lastUserCommandTime).TotalSeconds < 4.0;
-            if (!isUserActive)
-            {
-                _isPowerOn = status.IsPowerOn;
-                if (!string.IsNullOrWhiteSpace(status.Mode))
-                {
-                    _currentMode = status.Mode;
-                }
-
-                var active = _protocol.GetActiveDevice();
-                if (active != null) active.last_power_on = status.IsPowerOn;
-                if (status.Brightness > 0)
-                {
-                    _isUpdatingUi = true;
-                    try
-                    {
-                        SliderBright.Value = status.Brightness;
-                        TxtBrightVal.Text = $"{status.Brightness}%";
-                        if (SliderCompactBright != null) SliderCompactBright.Value = status.Brightness;
-                        if (TxtCompactBrightVal != null) TxtCompactBrightVal.Text = $"{status.Brightness}%";
-                        if (active != null) active.last_brightness = status.Brightness;
-                        _config.last_brightness = status.Brightness;
-                    }
-                    finally { _isUpdatingUi = false; }
-                }
-                if (status.ColorTempK >= 2700)
-                {
-                    _isUpdatingUi = true;
-                    try
-                    {
-                        SliderTemp.Value = status.ColorTempK;
-                        TxtTempVal.Text = $"{status.ColorTempK}K";
-                        if (SliderCompactTemp != null) SliderCompactTemp.Value = status.ColorTempK;
-                        if (TxtCompactTempVal != null) TxtCompactTempVal.Text = $"{status.ColorTempK}K";
-                        if (active != null) active.last_temp = status.ColorTempK;
-                        _config.last_temp = status.ColorTempK;
-                    }
-                    finally { _isUpdatingUi = false; }
-                }
-                if (!string.IsNullOrWhiteSpace(status.ColorHex) && status.Mode == "colour")
-                {
-                    TxtHexCode.Text = status.ColorHex;
-                }
-            }
-            UpdatePowerButtonUi();
-        }
-
         public static Color KelvinToColor(int kelvin)
         {
             kelvin = Math.Clamp(kelvin, 2700, 6500);
@@ -363,7 +237,13 @@ namespace SmartLampApp
 
                 if (!_isPowerOn) return;
 
-                await _protocol.SetBrightnessAsync(val);
+                _lastUserCommandTime = DateTime.UtcNow;
+                bool ok = await _protocol.SetBrightnessAsync(val);
+                if (ok)
+                {
+                    _consecutiveOfflineCount = 0;
+                    UpdateStatusPill("🟢 ONLINE", BrushOnline);
+                }
             };
 
             _tempDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
@@ -398,13 +278,20 @@ namespace SmartLampApp
 
                 if (!_isPowerOn) return;
 
-                await _protocol.SetColorTempAsync(kVal);
+                _lastUserCommandTime = DateTime.UtcNow;
+                bool ok = await _protocol.SetColorTempAsync(kVal);
+                if (ok)
+                {
+                    _consecutiveOfflineCount = 0;
+                    UpdateStatusPill("🟢 ONLINE", BrushOnline);
+                }
             };
         }
 
         private void SliderBright_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_isUpdatingUi || _protocol == null) return;
+            _lastUserCommandTime = DateTime.UtcNow;
             int val = (int)e.NewValue;
             TxtBrightVal.Text = $"{val}%";
             if (TxtCompactBrightVal != null) TxtCompactBrightVal.Text = $"{val}%";
@@ -421,6 +308,7 @@ namespace SmartLampApp
         private void SliderCompactBright_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_isUpdatingUi || _protocol == null) return;
+            _lastUserCommandTime = DateTime.UtcNow;
             int val = (int)e.NewValue;
             if (TxtCompactBrightVal != null) TxtCompactBrightVal.Text = $"{val}%";
             if (SliderBright != null && (int)SliderBright.Value != val)
@@ -432,6 +320,7 @@ namespace SmartLampApp
         private void SliderTemp_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_isUpdatingUi || _protocol == null) return;
+            _lastUserCommandTime = DateTime.UtcNow;
             int kVal = (int)e.NewValue;
             TxtTempVal.Text = $"{kVal}K";
             if (TxtCompactTempVal != null) TxtCompactTempVal.Text = $"{kVal}K";
@@ -451,6 +340,7 @@ namespace SmartLampApp
         private void SliderCompactTemp_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_isUpdatingUi || _protocol == null) return;
+            _lastUserCommandTime = DateTime.UtcNow;
             int kVal = (int)e.NewValue;
             if (TxtCompactTempVal != null) TxtCompactTempVal.Text = $"{kVal}K";
             if (SliderTemp != null && (int)SliderTemp.Value != kVal)

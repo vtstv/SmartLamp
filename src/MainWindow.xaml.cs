@@ -50,6 +50,7 @@ namespace SmartLampApp
         private System.Windows.Threading.DispatcherTimer? _heartbeatTimer;
         private System.Windows.Threading.DispatcherTimer? _trayGraceTimer;
         private bool _isRefreshingStatus = false;
+        private bool _isActivatingSession = false;
 
         private List<DiscoveredDevice> _discoveredList = new List<DiscoveredDevice>();
         private DateTime _lastUserCommandTime = DateTime.MinValue;
@@ -140,27 +141,35 @@ namespace SmartLampApp
         private async void OnWindowActivatedOrRestored()
         {
             if (!this.IsVisible || this.WindowState == WindowState.Minimized) return;
-
-            _trayGraceTimer?.Stop();
-            _statusPollingTimer?.Stop();
-
-            bool ok = await _protocol.EnsureLocalSessionAsync();
-            if (ok)
+            if (_isActivatingSession) return;
+            _isActivatingSession = true;
+            try
             {
-                if (_heartbeatTimer != null && !_heartbeatTimer.IsEnabled)
-                {
-                    _heartbeatTimer.Start();
-                }
-            }
-            else
-            {
-                if (_statusPollingTimer != null && !_statusPollingTimer.IsEnabled)
-                {
-                    _statusPollingTimer.Start();
-                }
-            }
+                _trayGraceTimer?.Stop();
+                _statusPollingTimer?.Stop();
 
-            _ = RefreshStatusAsync(showConnecting: false);
+                bool ok = await _protocol.EnsureLocalSessionAsync();
+                if (ok)
+                {
+                    if (_heartbeatTimer != null && !_heartbeatTimer.IsEnabled)
+                    {
+                        _heartbeatTimer.Start();
+                    }
+                }
+                else
+                {
+                    if (_statusPollingTimer != null && !_statusPollingTimer.IsEnabled)
+                    {
+                        _statusPollingTimer.Start();
+                    }
+                }
+
+                _ = RefreshStatusAsync(showConnecting: false);
+            }
+            finally
+            {
+                _isActivatingSession = false;
+            }
         }
 
         private async void OnWindowMinimizedOrHidden()
@@ -248,6 +257,14 @@ namespace SmartLampApp
             }
 
             await RefreshStatusAsync();
+            if (_protocol.IsLocalSessionConnected && _statusPollingTimer != null && _statusPollingTimer.IsEnabled)
+            {
+                _statusPollingTimer.Stop();
+                if (_heartbeatTimer != null && !_heartbeatTimer.IsEnabled)
+                {
+                    _heartbeatTimer.Start();
+                }
+            }
         }
 
         protected override void OnClosed(EventArgs e)

@@ -18,6 +18,7 @@ namespace SmartLampApp
     {
         private async Task ApplyColorHexAsync(string hex)
         {
+            _lastUserCommandTime = DateTime.UtcNow;
             _currentMode = "colour";
             TxtHexCode.Text = hex;
             UpdateBulbGlow(hex, _isPowerOn);
@@ -69,6 +70,7 @@ namespace SmartLampApp
         {
             if (sender is Button btn && btn.Tag is string sceneKey)
             {
+                _lastUserCommandTime = DateTime.UtcNow;
                 if (_config.is_group_control_active)
                 {
                     var grp = _protocol.GetActiveGroup();

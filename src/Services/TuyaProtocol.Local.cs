@@ -29,7 +29,7 @@ namespace SmartLampApp.Services
                     try
                     {
                         var status = ParseStatusJson(json);
-                        if (status.IsOnline)
+                        if (status.IsOnline && status.HasPowerState)
                         {
                             dev.last_power_on = status.IsPowerOn;
                         }
@@ -132,10 +132,10 @@ namespace SmartLampApp.Services
             try
             {
                 var device = GetLocalDevice(dev);
-                using var cts = new CancellationTokenSource(4000);
+                using var cts = new CancellationTokenSource(5000);
                 string output = await device.GetStatusJsonAsync(cts.Token).ConfigureAwait(false);
                 var result = ParseStatusJson(output);
-                if (result.IsOnline)
+                if (result.IsOnline && result.HasPowerState)
                 {
                     dev.last_power_on = result.IsPowerOn;
                 }
@@ -183,11 +183,15 @@ namespace SmartLampApp.Services
                                 (pVal.ValueKind == JsonValueKind.String && pVal.GetString()?.ToLowerInvariant() == "true"))
                             {
                                 status.IsPowerOn = true;
+                                status.HasPowerState = true;
                                 break;
                             }
-                            if (pVal.ValueKind == JsonValueKind.False)
+                            if (pVal.ValueKind == JsonValueKind.False ||
+                                (pVal.ValueKind == JsonValueKind.Number && pVal.GetInt32() == 0) ||
+                                (pVal.ValueKind == JsonValueKind.String && pVal.GetString()?.ToLowerInvariant() == "false"))
                             {
                                 status.IsPowerOn = false;
+                                status.HasPowerState = true;
                                 break;
                             }
                         }
@@ -196,6 +200,7 @@ namespace SmartLampApp.Services
                     if (dps.TryGetProperty("21", out var m21))
                     {
                         status.Mode = m21.GetString() ?? "white";
+                        status.HasMode = true;
                     }
 
                     if (dps.TryGetProperty("22", out var b22))
@@ -242,10 +247,22 @@ namespace SmartLampApp.Services
             }
             catch
             {
-                status.IsPowerOn = lowerOutput.Contains("\"20\":true") || lowerOutput.Contains("\"20\": true") ||
-                                   lowerOutput.Contains("\"1\":true") || lowerOutput.Contains("\"1\": true") ||
-                                   lowerOutput.Contains("\"101\":true") || lowerOutput.Contains("\"101\": true") ||
-                                   lowerOutput.Contains("\"20\":1") || lowerOutput.Contains("\"20\": 1");
+                if (lowerOutput.Contains("\"20\":true") || lowerOutput.Contains("\"20\": true") ||
+                    lowerOutput.Contains("\"1\":true") || lowerOutput.Contains("\"1\": true") ||
+                    lowerOutput.Contains("\"101\":true") || lowerOutput.Contains("\"101\": true") ||
+                    lowerOutput.Contains("\"20\":1") || lowerOutput.Contains("\"20\": 1"))
+                {
+                    status.IsPowerOn = true;
+                    status.HasPowerState = true;
+                }
+                else if (lowerOutput.Contains("\"20\":false") || lowerOutput.Contains("\"20\": false") ||
+                         lowerOutput.Contains("\"1\":false") || lowerOutput.Contains("\"1\": false") ||
+                         lowerOutput.Contains("\"101\":false") || lowerOutput.Contains("\"101\": false") ||
+                         lowerOutput.Contains("\"20\":0") || lowerOutput.Contains("\"20\": 0"))
+                {
+                    status.IsPowerOn = false;
+                    status.HasPowerState = true;
+                }
             }
 
             return status;
@@ -259,7 +276,7 @@ namespace SmartLampApp.Services
             try
             {
                 var device = GetLocalDevice(dev);
-                using var cts = new CancellationTokenSource(3000);
+                using var cts = new CancellationTokenSource(5000);
                 bool ok = await device.SetPowerAsync(on, "20", cts.Token).ConfigureAwait(false);
                 if (ok)
                 {
@@ -313,7 +330,7 @@ namespace SmartLampApp.Services
                     ["20"] = true,
                     ["22"] = brightVal
                 };
-                using var cts = new CancellationTokenSource(3000);
+                using var cts = new CancellationTokenSource(5000);
                 return await device.SetDpsAsync(dps, cts.Token).ConfigureAwait(false);
             }
             catch
@@ -336,7 +353,7 @@ namespace SmartLampApp.Services
                     ["21"] = "white",
                     ["23"] = Math.Clamp(valV2, 0, 1000)
                 };
-                using var cts = new CancellationTokenSource(3000);
+                using var cts = new CancellationTokenSource(5000);
                 return await device.SetDpsAsync(dps, cts.Token).ConfigureAwait(false);
             }
             catch
@@ -359,7 +376,7 @@ namespace SmartLampApp.Services
                     ["21"] = "colour",
                     ["24"] = tuyaHex
                 };
-                using var cts = new CancellationTokenSource(3000);
+                using var cts = new CancellationTokenSource(5000);
                 return await device.SetDpsAsync(dps, cts.Token).ConfigureAwait(false);
             }
             catch
@@ -391,7 +408,7 @@ namespace SmartLampApp.Services
                 {
                     dps["23"] = Math.Clamp(tempV2, 0, 1000);
                 }
-                using var cts = new CancellationTokenSource(3000);
+                using var cts = new CancellationTokenSource(5000);
                 return await device.SetDpsAsync(dps, cts.Token).ConfigureAwait(false);
             }
             catch

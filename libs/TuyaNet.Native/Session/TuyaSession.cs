@@ -35,10 +35,12 @@ namespace TuyaNet.Native.Session
         private readonly SemaphoreSlim _lock = new(1, 1);
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private readonly SemaphoreSlim _connectLock = new(1, 1);
+        private readonly object _stateLock = new();
 
         private CancellationTokenSource? _receiveCts;
         private Task? _receiveTask;
         private PendingRequest? _pendingRequest;
+        private volatile bool _receiveLoopRunning = false;
 
         /// <summary>
         /// Fires when an asynchronous status frame (Cmd 0x08) is received from the device.
@@ -60,7 +62,7 @@ namespace TuyaNet.Native.Session
 
         public bool IsVersion35 => _version == TuyaProtocolVersion.V34 || _version == TuyaProtocolVersion.V35;
 
-        public bool IsConnected => _tcpClient != null && _tcpClient.Connected && _stream != null && (!IsVersion35 || _sessionKey != null);
+        public bool IsConnected => _tcpClient != null && _tcpClient.Connected && _stream != null && _receiveLoopRunning && (!IsVersion35 || _sessionKey != null);
 
         /// <summary>
         /// Ensures an active TCP connection, completes the session key handshake if needed,
@@ -89,16 +91,20 @@ namespace TuyaNet.Native.Session
 
                 await client.ConnectAsync(_ip, _port, connectCts.Token).ConfigureAwait(false);
 
-                _tcpClient = client;
-                _stream = client.GetStream();
-                _seqNo = 1;
+                var stream = client.GetStream();
+                lock (_stateLock)
+                {
+                    _tcpClient = client;
+                    _stream = stream;
+                    _seqNo = 1;
+                }
 
                 if (IsVersion35)
                 {
                     await NegotiateSessionKeyAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                StartReceiveLoop();
+                StartReceiveLoop(client, stream);
             }
             finally
             {
@@ -108,17 +114,43 @@ namespace TuyaNet.Native.Session
 
         public void Disconnect()
         {
-            try { _receiveCts?.Cancel(); } catch { }
-            try { _stream?.Dispose(); } catch { }
-            try { _tcpClient?.Close(); } catch { }
-            try { _tcpClient?.Dispose(); } catch { }
-            _stream = null;
-            _tcpClient = null;
-            _sessionKey = null;
-            try { _receiveCts?.Dispose(); } catch { }
-            _receiveCts = null;
+            CleanupConnection(expectedStream: null, new IOException("Tuya session disconnected."));
+        }
 
-            FailPendingRequests(new IOException("Tuya session disconnected."));
+        private void CleanupConnection(NetworkStream? expectedStream, Exception? pendingError)
+        {
+            CancellationTokenSource? ctsToCancel;
+            NetworkStream? streamToDispose;
+            TcpClient? clientToDispose;
+
+            lock (_stateLock)
+            {
+                if (expectedStream != null && !ReferenceEquals(_stream, expectedStream))
+                {
+                    return;
+                }
+
+                _receiveLoopRunning = false;
+                ctsToCancel = _receiveCts;
+                streamToDispose = _stream;
+                clientToDispose = _tcpClient;
+
+                _receiveCts = null;
+                _stream = null;
+                _tcpClient = null;
+                _sessionKey = null;
+            }
+
+            try { ctsToCancel?.Cancel(); } catch { }
+            try { streamToDispose?.Dispose(); } catch { }
+            try { clientToDispose?.Close(); } catch { }
+            try { clientToDispose?.Dispose(); } catch { }
+            try { ctsToCancel?.Dispose(); } catch { }
+
+            if (pendingError != null)
+            {
+                FailPendingRequests(pendingError);
+            }
         }
 
         #region Session Negotiation (v3.5)
@@ -175,20 +207,23 @@ namespace TuyaNet.Native.Session
 
         #region Asynchronous Push Frame Listener
 
-        private void StartReceiveLoop()
+        private void StartReceiveLoop(TcpClient client, NetworkStream stream)
         {
-            _receiveCts?.Cancel();
-            _receiveCts?.Dispose();
-            _receiveCts = new CancellationTokenSource();
-            var token = _receiveCts.Token;
-            _receiveTask = Task.Run(() => ReceiveLoopAsync(token), token);
+            var newCts = new CancellationTokenSource();
+            lock (_stateLock)
+            {
+                _receiveCts?.Cancel();
+                _receiveCts?.Dispose();
+                _receiveCts = newCts;
+                _receiveLoopRunning = true;
+            }
+            var token = newCts.Token;
+            _receiveTask = Task.Run(() => ReceiveLoopAsync(stream, _sessionKey, token), token);
         }
 
-        private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+        private async Task ReceiveLoopAsync(NetworkStream stream, byte[]? sessionKey, CancellationToken cancellationToken)
         {
-            var stream = _stream;
-            if (stream == null) return;
-
+            Exception? loopError = null;
             try
             {
                 while (!cancellationToken.IsCancellationRequested)
@@ -199,9 +234,8 @@ namespace TuyaNet.Native.Session
 
                     if (IsVersion35)
                     {
-                        var key = _sessionKey;
-                        if (key == null) break;
-                        var res = await TuyaPacket.Read6699Async(stream, key, cancellationToken).ConfigureAwait(false);
+                        if (sessionKey == null) break;
+                        var res = await TuyaPacket.Read6699Async(stream, sessionKey, cancellationToken).ConfigureAwait(false);
                         cmd = res.Cmd;
                         seqNo = res.SeqNo;
                         payload = res.Plaintext;
@@ -223,7 +257,12 @@ namespace TuyaNet.Native.Session
             }
             catch (Exception ex)
             {
-                FailPendingRequests(ex);
+                loopError = ex;
+            }
+            finally
+            {
+                // Always tear down this dead stream so IsConnected never stays true on a zombie socket
+                CleanupConnection(stream, loopError ?? new IOException("Tuya receive loop ended."));
             }
         }
 
@@ -247,19 +286,15 @@ namespace TuyaNet.Native.Session
             if (pending != null)
             {
                 bool matches = false;
-                if (pending.SeqNo == seqNo)
+                if (pending.ExpectedCmd == cmd)
                 {
                     matches = true;
                 }
-                else if (pending.ExpectedCmd == cmd)
+                else if (pending.SeqNo == seqNo && cmd != TuyaCommandType.Status)
                 {
                     matches = true;
                 }
-                else if (cmd == TuyaCommandType.Status &&
-                         (pending.ExpectedCmd == TuyaCommandType.DpQuery ||
-                          pending.ExpectedCmd == TuyaCommandType.DpQueryNew ||
-                          pending.ExpectedCmd == TuyaCommandType.Control ||
-                          pending.ExpectedCmd == TuyaCommandType.ControlNew))
+                else if (cmd == TuyaCommandType.Status && pending.ExpectedCmd == TuyaCommandType.Control)
                 {
                     matches = true;
                 }
@@ -344,13 +379,20 @@ namespace TuyaNet.Native.Session
         public async Task SendAsync(byte[] packet, CancellationToken cancellationToken = default)
         {
             await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            NetworkStream? stream = _stream;
             try
             {
-                if (_stream != null)
+                if (stream == null)
                 {
-                    await _stream.WriteAsync(packet, cancellationToken).ConfigureAwait(false);
-                    await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    throw new IOException("Tuya session is not connected.");
                 }
+                await stream.WriteAsync(packet, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                CleanupConnection(stream, ex);
+                throw;
             }
             finally
             {

@@ -1,21 +1,21 @@
-## SmartLamp Studio v3.5.2
+## SmartLamp Studio v3.5.3
 
-### 🚀 What's New & Highlights
+### 🚀 What's New & Bug Fixes
 
-- **⚡ Event-Driven Reactive Push Architecture**:
-  - Implemented continuous background push frame listener (`ReceiveLoopAsync`) in `TuyaNet.Native`: spontaneously receives incoming `0x08 Status` frames from the lamp (< 15 ms latency) without active DpQuery polling!
-  - Added lightweight `0x09 Heartbeat` keep-alive (16 bytes, 0 dynamic memory allocations, 0% CPU overhead on Tuya microcontrollers).
-  - Eliminated `DrainAvailableBytes()` to ensure incoming status notifications are never dropped.
+- **💡 Brightness Presets & Partial Status Push Fix**:
+  - Fixed an issue where clicking brightness quick-presets (`1%`, `25%`, `50%`, `75%`, `100%`) or adjusting sliders could flip the lamp state to `POWERED OFF` or trigger a false `OFFLINE` status.
+  - Added explicit `HasPowerState` and `HasMode` tracking on `LampStatus` so partial/delta `0x08 Status` push frames (containing only brightness, color temp, or color DPs) preserve the active power and mode state.
+  - Tracked `_lastUserCommandTime` across all brightness, color temperature, color palette, and scene controls.
 
-- **🪟 Window-Focused Session Lifecycle**:
-  - **Active Session (Window Visible)**: Holds local TCP connection, listens for live status pushes, and sends 15-second heartbeats. Active DpQuery polling is reduced to 0 Hz!
-  - **Passive Idle (Minimized / In Tray)**: Cleanly closes TCP socket (`TCP FIN`), freeing the lamp's single hardware socket for the official Smart Life mobile app and Home Assistant.
-  - **Tray Hotkey Grace Period**: Global hotkey executes instant toggle in 25–35 ms, with a 15-second grace period before releasing the socket if the window stays closed.
+- **🔌 Protocol & Socket Stability (`TuyaNet.Native`)**:
+  - Prevented unsolicited `0x08 Status` push frames from hijacking `DpQuery`, `DpQueryNew`, and `ControlNew` command responses in `TuyaSession`.
+  - Fixed `SetDpsAsync` JSON response handling so `Status`/JSON payloads starting with `{` are validated cleanly instead of being misread as binary error return codes.
+  - Added automatic connection cleanup (`CleanupConnection`) in `TuyaSession.ReceiveLoopAsync` when the remote socket closes, eliminating zombie sockets and 4-second timeout hangs.
+  - Aligned local operation timeouts (5s) to allow transparent retry/reconnect inside `SendReceiveCoreAsync`.
 
-- **🛡️ Elimination of Status Flickering & SSD Wear**:
-  - Background status updates are now silent (`showConnecting: false`), keeping the status pill rock-solid green `ONLINE` without flashing blue `CONNECTING...`.
-  - Removed synchronous `ConfigManager.Save` calls from all status-reading code paths, saving SSDs from up to 34,500+ unnecessary writes per day.
-  - Set default device priority to `local_first`, preventing Tuya Cloud developer API quotas from burning out.
+- **🛡️ Resilient UI Status Indicators**:
+  - Added frozen status brushes, background failure dampening (`_consecutiveOfflineCount`), exception protection in `RefreshStatusAsync`, and re-entrancy guards in `OnWindowActivatedOrRestored`.
+  - Extracted UI status handling into modular [`MainWindow.Status.cs`](src/Views/MainWindow.Status.cs), keeping all C# source files well under 500 lines.
 
-- **🧪 Expanded Unit Test Suite**:
-  - Added comprehensive loopback tests for `SendHeartbeatAsync` and `OnStatusPushed` across both v3.3 and v3.5 framing, bringing automated tests to 125 passing tests.
+- **🧪 Automated Testing**:
+  - Expanded test suite to **128 passing unit tests**, covering delta DPS parsing, remote socket disconnect cleanup, and `DpQueryNew` push isolation.
